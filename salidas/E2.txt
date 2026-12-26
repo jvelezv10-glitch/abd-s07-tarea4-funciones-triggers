@@ -1,0 +1,31 @@
+### F1 pasa: 3 noches a 36,40 USD (esperado: 109,20)
+> SELECT fn_costo_estadia('2027-03-10', '2027-03-13', 36.40) AS costo;
++--------+
+| costo  |
++--------+
+| 109.20 |
++--------+
+1 fila(s)
+
+### F1 pasa: recalcula las 50 reservas del proyecto y las compara con el total guardado
+> SELECT COUNT(*) AS reservas, SUM(ABS(b.total - b.calculado) < 0.005) AS iguales
+  FROM (SELECT r.total,
+               (SELECT SUM(fn_costo_estadia(r.fecha_checkin, r.fecha_checkout, d.precio_noche))
+                FROM detalle_reserva d WHERE d.id_reserva = r.id_reserva)
+               + COALESCE((SELECT SUM(x.num_personas * x.precio_unitario)
+                           FROM reserva_experiencia x WHERE x.id_reserva = r.id_reserva), 0) AS calculado
+        FROM reserva r WHERE r.id_reserva <= 50) b;
++----------+---------+
+| reservas | iguales |
++----------+---------+
+| 50       | 50      |
++----------+---------+
+1 fila(s)
+
+### F1 falla: fechas invertidas
+> SELECT fn_costo_estadia('2027-03-13', '2027-03-10', 36.40) AS costo;
+ERROR 1644: La salida debe ser posterior a la llegada   <- error esperado
+
+### F1 falla: precio cero
+> SELECT fn_costo_estadia('2027-03-10', '2027-03-13', 0) AS costo;
+ERROR 1644: El precio por noche debe ser mayor que cero   <- error esperado

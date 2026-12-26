@@ -1,0 +1,49 @@
+### F2 pasa: habitaciones libres del hostal 1 del 10 al 13 de marzo de 2027, vistas como tabla
+> SELECT JSON_VALUE(f.doc, CONCAT('$[', n.n - 1, '].habitacion')) AS habitacion,
+         JSON_VALUE(f.doc, CONCAT('$[', n.n - 1, '].tipo'))       AS tipo,
+         JSON_VALUE(f.doc, CONCAT('$[', n.n - 1, '].costo'))      AS costo_estadia
+  FROM (SELECT fn_habitaciones_libres(1, '2027-03-10', '2027-03-13') AS doc) f
+  JOIN aux_numeros n ON n.n <= JSON_LENGTH(f.doc)
+  ORDER BY n.n;
++------------+-------------+---------------+
+| habitacion | tipo        | costo_estadia |
++------------+-------------+---------------+
+| 101        | Simple      | 78.00         |
+| 102        | Doble       | 117.00        |
+| 203        | Matrimonial | 132.60        |
+| 204        | Compartida  | 54.60         |
++------------+-------------+---------------+
+4 fila(s)
+
+### Se reserva la habitación 101 (id 1) para esas fechas
+> INSERT INTO reserva (id_huesped, codigo_reserva, fecha_reserva, fecha_checkin, fecha_checkout, estado)
+  VALUES (5, 'T4-0001', '2026-12-26 10:00:00', '2027-03-10', '2027-03-13', 'confirmada');
+OK, 1 fila(s) afectada(s)
+> INSERT INTO detalle_reserva (id_reserva, id_habitacion, id_tarifa, precio_noche)
+  SELECT r.id_reserva, 1, t.id_tarifa, t.precio_noche
+  FROM reserva r JOIN tarifa t ON t.id_hostal = 1 AND t.id_tipo = 1 AND t.id_temporada = 2
+  WHERE r.codigo_reserva = 'T4-0001';
+OK, 1 fila(s) afectada(s)
+
+### F2 pasa: con los mismos argumentos devuelve una fila menos (por eso NO es determinista)
+> SELECT JSON_LENGTH(fn_habitaciones_libres(1, '2027-03-10', '2027-03-13')) AS libres_ahora,
+         fn_habitaciones_libres(1, '2027-03-10', '2027-03-13') LIKE '%"101"%' AS aparece_la_101;
++--------------+----------------+
+| libres_ahora | aparece_la_101 |
++--------------+----------------+
+| 3            | 0              |
++--------------+----------------+
+1 fila(s)
+
+### F2 pasa: hostal inexistente, conjunto vacío
+> SELECT fn_habitaciones_libres(99, '2027-03-10', '2027-03-13') AS conjunto;
++----------+
+| conjunto |
++----------+
+| []       |
++----------+
+1 fila(s)
+
+### F2 falla: fechas invertidas
+> SELECT fn_habitaciones_libres(1, '2027-03-13', '2027-03-10') AS conjunto;
+ERROR 1644: La salida debe ser posterior a la llegada   <- error esperado

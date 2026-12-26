@@ -1,0 +1,79 @@
+##### PostgreSQL 16.15 (MV4)
+> DROP SCHEMA IF EXISTS tarea4 CASCADE;
+OK, 0 fila(s) afectada(s)
+> CREATE SCHEMA tarea4;
+OK, 0 fila(s) afectada(s)
+> SET search_path = tarea4;
+OK, 0 fila(s) afectada(s)
+> CREATE TABLE ventas (id INT PRIMARY KEY, monto NUMERIC(10,2) NOT NULL);
+OK, 0 fila(s) afectada(s)
+> INSERT INTO ventas VALUES (1, 100), (2, 200);
+OK, 2 fila(s) afectada(s)
+
+### 0. La IA acierta en esto: INSTEAD OF no se permite sobre una tabla
+> CREATE FUNCTION f_nada() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+OK, 0 fila(s) afectada(s)
+> CREATE TRIGGER trg_nada INSTEAD OF INSERT ON ventas FOR EACH ROW EXECUTE FUNCTION f_nada();
+ERROR 42809: "ventas" is a table   <- error esperado
+
+### 1. Trigger de la IA, copiado sin cambios
+> CREATE OR REPLACE FUNCTION ventas_ins_a_upd() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN UPDATE ventas SET monto = NEW.monto WHERE id = NEW.id; RETURN NULL; -- cancela el INSERT original
+  END $$;
+OK, 0 fila(s) afectada(s)
+> CREATE TRIGGER trg_ventas_ins BEFORE INSERT ON ventas FOR EACH ROW EXECUTE FUNCTION ventas_ins_a_upd();
+OK, 0 fila(s) afectada(s)
+> SELECT COUNT(*) AS filas_antes FROM ventas;
++-------------+
+| filas_antes |
++-------------+
+| 2           |
++-------------+
+1 fila(s)
+
+### 2. Clave existente (id 1): se actualiza
+> INSERT INTO ventas VALUES (1, 150);
+OK, 0 fila(s) afectada(s)
+> SELECT * FROM ventas ORDER BY id;
++----+--------+
+| id | monto  |
++----+--------+
+| 1  | 150.00 |
+| 2  | 200.00 |
++----+--------+
+2 fila(s)
+
+### 3. Clave nueva (id 3): no hay error, pero la fila se pierde
+> INSERT INTO ventas VALUES (3, 300);
+OK, 0 fila(s) afectada(s)
+> SELECT COUNT(*) AS filas_despues, COUNT(*) FILTER (WHERE id = 3) AS filas_con_id_3 FROM ventas;
++---------------+----------------+
+| filas_despues | filas_con_id_3 |
++---------------+----------------+
+| 2             | 0              |
++---------------+----------------+
+1 fila(s)
+
+### 4. Corrección sin trigger: INSERT ... ON CONFLICT
+> DROP TRIGGER trg_ventas_ins ON ventas;
+OK, 0 fila(s) afectada(s)
+> INSERT INTO ventas VALUES (1, 175) ON CONFLICT (id) DO UPDATE SET monto = EXCLUDED.monto;
+OK, 1 fila(s) afectada(s)
+> INSERT INTO ventas VALUES (3, 300) ON CONFLICT (id) DO UPDATE SET monto = EXCLUDED.monto;
+OK, 1 fila(s) afectada(s)
+> SELECT * FROM ventas ORDER BY id;
++----+--------+
+| id | monto  |
++----+--------+
+| 1  | 175.00 |
+| 2  | 200.00 |
+| 3  | 300.00 |
++----+--------+
+3 fila(s)
+> SELECT COUNT(*) AS filas_finales FROM ventas;
++---------------+
+| filas_finales |
++---------------+
+| 3             |
++---------------+
+1 fila(s)

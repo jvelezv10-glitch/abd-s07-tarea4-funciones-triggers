@@ -1,0 +1,52 @@
+### T1 pasa: INSERT, UPDATE y DELETE de una reserva quedan en el historial
+> INSERT INTO reserva (id_huesped, codigo_reserva, fecha_checkin, fecha_checkout) VALUES (7, 'T4-0002', '2027-03-20', '2027-03-22');
+OK, 1 fila(s) afectada(s)
+> UPDATE reserva SET estado = 'confirmada', total = 72.80 WHERE codigo_reserva = 'T4-0002';
+OK, 1 fila(s) afectada(s)
+> DELETE FROM reserva WHERE codigo_reserva = 'T4-0002';
+OK, 1 fila(s) afectada(s)
+> SELECT operacion, SUBSTRING_INDEX(usuario, '@', 1) AS usuario,
+         JSON_VALUE(antes, '$.estado') AS estado_antes, JSON_VALUE(despues, '$.estado') AS estado_despues,
+         JSON_VALUE(antes, '$.total') AS total_antes, JSON_VALUE(despues, '$.total') AS total_despues
+  FROM auditoria_reserva ORDER BY id_auditoria;
++-----------+---------+--------------+----------------+-------------+---------------+
+| operacion | usuario | estado_antes | estado_despues | total_antes | total_despues |
++-----------+---------+--------------+----------------+-------------+---------------+
+| INSERT    | admin   | NULL         | pendiente      | NULL        | 0.00          |
+| UPDATE    | admin   | pendiente    | confirmada     | 0.00        | 72.80         |
+| DELETE    | admin   | confirmada   | NULL           | 72.80       | NULL          |
++-----------+---------+--------------+----------------+-------------+---------------+
+3 fila(s)
+
+### T1 falla: un UPDATE inválido se rechaza y no deja rastro falso
+> UPDATE reserva SET fecha_checkout = '2027-03-01' WHERE codigo_reserva = 'T4-0001';
+ERROR 4025: CONSTRAINT `ck_reserva_fechas` failed for `hostales_t4`.`reserva`   <- error esperado
+> SELECT COUNT(*) AS filas_auditoria FROM auditoria_reserva;
++-----------------+
+| filas_auditoria |
++-----------------+
+| 3               |
++-----------------+
+1 fila(s)
+
+### T1: si la transacción se deshace, su auditoría también
+> START TRANSACTION;
+OK, 0 fila(s) afectada(s)
+> UPDATE reserva SET estado = 'cancelada' WHERE codigo_reserva = 'T4-0001';
+OK, 1 fila(s) afectada(s)
+> SELECT COUNT(*) AS filas_dentro_de_la_transaccion FROM auditoria_reserva;
++--------------------------------+
+| filas_dentro_de_la_transaccion |
++--------------------------------+
+| 4                              |
++--------------------------------+
+1 fila(s)
+> ROLLBACK;
+OK, 0 fila(s) afectada(s)
+> SELECT COUNT(*) AS filas_despues_del_rollback FROM auditoria_reserva;
++----------------------------+
+| filas_despues_del_rollback |
++----------------------------+
+| 3                          |
++----------------------------+
+1 fila(s)

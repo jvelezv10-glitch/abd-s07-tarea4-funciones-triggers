@@ -1,0 +1,7 @@
+Insertar 10 000 reservas, en ms (la repetición 0 es calentamiento y no se cuenta)
+masivo;sin;405.9;419.3;364.9;383.2;384.1;media=391.5;desv=21.3
+masivo;con;727.3;665.4;679.1;650.8;635.1;media=671.5;desv=35.2
+masivo: +280.1 ms, +71.5 %, 28.0 µs por fila, x1.72
+fila a fila;sin;597.2;592.6;551.0;584.9;598.1;media=584.8;desv=19.6
+fila a fila;con;951.2;899.3;950.1;751.2;858.7;media=882.1;desv=82.7
+fila a fila: +297.3 ms, +50.8 %, 29.7 µs por fila, x1.51

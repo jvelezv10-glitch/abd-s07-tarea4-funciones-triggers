@@ -1,0 +1,61 @@
+##### MariaDB (MV2)
+> CREATE TABLE ventas (id INT PRIMARY KEY, monto DECIMAL(10,2) NOT NULL);
+OK, 0 fila(s) afectada(s)
+> INSERT INTO ventas VALUES (1, 100), (2, 200);
+OK, 2 fila(s) afectada(s)
+
+### 1. La idea de la IA en MariaDB: el trigger se crea, pero no puede modificar su propia tabla
+> CREATE TRIGGER trg_ventas_ins BEFORE INSERT ON ventas FOR EACH ROW
+    UPDATE ventas SET monto = NEW.monto WHERE id = NEW.id;
+OK, 0 fila(s) afectada(s)
+> INSERT INTO ventas VALUES (3, 300);
+ERROR 1442: Can't update table 'ventas' in stored function/trigger because it is already used by statement which invoked this stored function/trigger   <- error esperado
+> DROP TRIGGER trg_ventas_ins;
+OK, 0 fila(s) afectada(s)
+
+### 2. Equivalente correcto: ON DUPLICATE KEY UPDATE (clave existente 1 y clave nueva 3)
+> INSERT INTO ventas VALUES (1, 175) ON DUPLICATE KEY UPDATE monto = VALUES(monto);
+OK, 2 fila(s) afectada(s)
+> INSERT INTO ventas VALUES (3, 300) ON DUPLICATE KEY UPDATE monto = VALUES(monto);
+OK, 1 fila(s) afectada(s)
+> SELECT * FROM ventas ORDER BY id;
++----+--------+
+| id | monto  |
++----+--------+
+| 1  | 175.00 |
+| 2  | 200.00 |
+| 3  | 300.00 |
++----+--------+
+3 fila(s)
+
+### 3. Aplicado a S07: fijar la tarifa de un hostal, exista o no (UNIQUE hostal, tipo, temporada)
+> SELECT COUNT(*) AS tarifas_antes FROM tarifa;
++---------------+
+| tarifas_antes |
++---------------+
+| 44            |
++---------------+
+1 fila(s)
+> INSERT INTO tarifa (id_hostal, id_tipo, id_temporada, precio_noche) VALUES (1, 1, 2, 27.50)
+  ON DUPLICATE KEY UPDATE precio_noche = VALUES(precio_noche);
+OK, 2 fila(s) afectada(s)
+> INSERT INTO tarifa (id_hostal, id_tipo, id_temporada, precio_noche) VALUES (1, 1, 3, 32.00)
+  ON DUPLICATE KEY UPDATE precio_noche = VALUES(precio_noche);
+OK, 1 fila(s) afectada(s)
+> SELECT COUNT(*) AS tarifas_despues FROM tarifa;
++-----------------+
+| tarifas_despues |
++-----------------+
+| 45              |
++-----------------+
+1 fila(s)
+> SELECT id_hostal, id_tipo, id_temporada, precio_noche FROM tarifa
+  WHERE id_hostal = 1 AND id_tipo = 1 ORDER BY id_temporada;
++-----------+---------+--------------+--------------+
+| id_hostal | id_tipo | id_temporada | precio_noche |
++-----------+---------+--------------+--------------+
+| 1         | 1       | 1            | 20.00        |
+| 1         | 1       | 2            | 27.50        |
+| 1         | 1       | 3            | 32.00        |
++-----------+---------+--------------+--------------+
+3 fila(s)

@@ -1,0 +1,49 @@
+### Dos reservas nuevas: T4-0003 se cruza con T4-0001 (10 al 13 de marzo); T4-0004 llega el día de salida
+> INSERT INTO reserva (id_huesped, codigo_reserva, fecha_checkin, fecha_checkout, estado) VALUES
+    (8, 'T4-0003', '2027-03-12', '2027-03-14', 'confirmada'),
+    (9, 'T4-0004', '2027-03-13', '2027-03-15', 'confirmada');
+OK, 2 fila(s) afectada(s)
+
+### T2 pasa: T4-0004 llega el 13, el mismo día en que se desocupa la habitación
+> INSERT INTO detalle_reserva (id_reserva, id_habitacion, id_tarifa, precio_noche)
+  SELECT r.id_reserva, 1, t.id_tarifa, t.precio_noche FROM reserva r
+  JOIN tarifa t ON t.id_hostal = 1 AND t.id_tipo = 1 AND t.id_temporada = 2 WHERE r.codigo_reserva = 'T4-0004';
+OK, 1 fila(s) afectada(s)
+
+### T2 falla: T4-0003 (12 al 14) se cruza en la misma habitación
+> INSERT INTO detalle_reserva (id_reserva, id_habitacion, id_tarifa, precio_noche)
+  SELECT r.id_reserva, 1, t.id_tarifa, t.precio_noche FROM reserva r
+  JOIN tarifa t ON t.id_hostal = 1 AND t.id_tipo = 1 AND t.id_temporada = 2 WHERE r.codigo_reserva = 'T4-0003';
+ERROR 1644: Traslape: la habitación 1 ya está reservada en esas fechas   <- error esperado
+
+### T2 falla: adelantar la llegada de T4-0004 al 12 también crearía un cruce
+> UPDATE reserva SET fecha_checkin = '2027-03-12' WHERE codigo_reserva = 'T4-0004';
+ERROR 1644: Traslape: la habitación 1 ya está reservada en esas fechas   <- error esperado
+
+### T2 falla: T4-0003 toma la habitación 102 (pasa) y luego intenta cambiarse a la 101
+> INSERT INTO detalle_reserva (id_reserva, id_habitacion, id_tarifa, precio_noche)
+  SELECT r.id_reserva, 2, t.id_tarifa, t.precio_noche FROM reserva r
+  JOIN tarifa t ON t.id_hostal = 1 AND t.id_tipo = 2 AND t.id_temporada = 2 WHERE r.codigo_reserva = 'T4-0003';
+OK, 1 fila(s) afectada(s)
+> UPDATE detalle_reserva SET id_habitacion = 1
+  WHERE id_reserva = (SELECT id_reserva FROM reserva WHERE codigo_reserva = 'T4-0003');
+ERROR 1644: Traslape: la habitación 1 ya está reservada en esas fechas   <- error esperado
+
+### Estado final: la habitación 101 (id 1) no tiene cruces en marzo
+> SELECT r.codigo_reserva, d.id_habitacion, r.fecha_checkin, r.fecha_checkout
+  FROM reserva r JOIN detalle_reserva d ON d.id_reserva = r.id_reserva
+  WHERE r.codigo_reserva LIKE 'T4-%' ORDER BY d.id_habitacion, r.fecha_checkin;
++----------------+---------------+---------------+----------------+
+| codigo_reserva | id_habitacion | fecha_checkin | fecha_checkout |
++----------------+---------------+---------------+----------------+
+| T4-0001        | 1             | 2027-03-10    | 2027-03-13     |
+| T4-0004        | 1             | 2027-03-13    | 2027-03-15     |
+| T4-0003        | 2             | 2027-03-12    | 2027-03-14     |
++----------------+---------------+---------------+----------------+
+3 fila(s)
+
+### T2 con dos sesiones a la vez: A y B quieren la habitación 3 del 25 al 27 de marzo
+Sesión A > START TRANSACTION; INSERT del detalle de T4-A: OK, 1 fila(s) (sin confirmar)
+Sesión B > START TRANSACTION; INSERT del detalle de T4-B: queda esperando el bloqueo de A
+Sesión A > COMMIT
+Sesión B < tras esperar 1.0 s: ERROR 1644: Traslape: la habitación 3 ya está reservada en esas fechas

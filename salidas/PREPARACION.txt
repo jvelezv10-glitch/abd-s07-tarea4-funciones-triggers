@@ -1,0 +1,171 @@
+cruces en los datos de partida: 0
+> CREATE OR REPLACE FUNCTION fn_costo_estadia(
+    p_checkin DATE, p_checkout DATE, p_precio_noche DECIMAL(10,2)
+  ) RETURNS DECIMAL(10,2)
+  DETERMINISTIC NO SQL
+  COMMENT 'Noches por precio; rechaza fechas invertidas y precios no positivos'
+  BEGIN
+    IF p_checkin IS NULL OR p_checkout IS NULL OR p_checkout <= p_checkin THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'La salida debe ser posterior a la llegada';
+    END IF;
+    IF p_precio_noche IS NULL OR p_precio_noche <= 0 THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El precio por noche debe ser mayor que cero';
+    END IF;
+    RETURN DATEDIFF(p_checkout, p_checkin) * p_precio_noche;
+  END;
+OK, 0 fila(s) afectada(s)
+> CREATE OR REPLACE FUNCTION fn_habitaciones_libres(
+    p_hostal INT, p_checkin DATE, p_checkout DATE
+  ) RETURNS LONGTEXT CHARACTER SET utf8mb4
+  NOT DETERMINISTIC READS SQL DATA
+  COMMENT 'Arreglo JSON: habitacion, tipo y costo de la estadía'
+  BEGIN
+    DECLARE v_json LONGTEXT CHARACTER SET utf8mb4;
+    IF p_checkin IS NULL OR p_checkout IS NULL OR p_checkout <= p_checkin THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'La salida debe ser posterior a la llegada';
+    END IF;
+    SELECT JSON_ARRAYAGG(JSON_OBJECT('habitacion', x.numero, 'tipo', x.tipo,
+             'costo', fn_costo_estadia(p_checkin, p_checkout, x.precio)) ORDER BY x.numero)
+    INTO v_json
+    FROM (
+      SELECT hb.numero, t.nombre AS tipo,
+             (SELECT ta.precio_noche
+              FROM tarifa ta JOIN temporada te ON te.id_temporada = ta.id_temporada
+              WHERE ta.id_hostal = hb.id_hostal AND ta.id_tipo = hb.id_tipo AND ta.vigente
+                AND p_checkin BETWEEN te.fecha_inicio AND te.fecha_fin
+              ORDER BY te.fecha_inicio DESC LIMIT 1) AS precio
+      FROM habitacion hb JOIN tipo_habitacion t ON t.id_tipo = hb.id_tipo
+      WHERE hb.id_hostal = p_hostal AND hb.estado <> 'mantenimiento'
+        AND NOT EXISTS (
+          SELECT 1 FROM detalle_reserva d JOIN reserva r ON r.id_reserva = d.id_reserva
+          WHERE d.id_habitacion = hb.id_habitacion AND r.estado <> 'cancelada'
+            AND r.fecha_checkin < p_checkout AND r.fecha_checkout > p_checkin)
+    ) x
+    WHERE x.precio IS NOT NULL;
+    RETURN COALESCE(v_json, JSON_ARRAY());
+  END;
+OK, 0 fila(s) afectada(s)
+> CREATE TABLE auditoria_reserva (
+    id_auditoria  BIGINT AUTO_INCREMENT PRIMARY KEY,
+    id_reserva    INT          NOT NULL,
+    operacion     ENUM('INSERT', 'UPDATE', 'DELETE') NOT NULL,
+    usuario       VARCHAR(100) NOT NULL,
+    momento       DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    antes         JSON,
+    despues       JSON
+  ) ENGINE = InnoDB COMMENT = 'Historial de cambios de reserva; sin FK para conservar lo borrado';
+OK, 0 fila(s) afectada(s)
+> CREATE TRIGGER trg_aud_reserva_ai AFTER INSERT ON reserva FOR EACH ROW
+    INSERT INTO auditoria_reserva (id_reserva, operacion, usuario, despues)
+    VALUES (NEW.id_reserva, 'INSERT', USER(),
+            JSON_OBJECT('estado', NEW.estado, 'checkin', NEW.fecha_checkin,
+                        'checkout', NEW.fecha_checkout, 'total', NEW.total));
+OK, 0 fila(s) afectada(s)
+> CREATE TRIGGER trg_aud_reserva_au AFTER UPDATE ON reserva FOR EACH ROW
+    INSERT INTO auditoria_reserva (id_reserva, operacion, usuario, antes, despues)
+    VALUES (NEW.id_reserva, 'UPDATE', USER(),
+            JSON_OBJECT('estado', OLD.estado, 'checkin', OLD.fecha_checkin,
+                        'checkout', OLD.fecha_checkout, 'total', OLD.total),
+            JSON_OBJECT('estado', NEW.estado, 'checkin', NEW.fecha_checkin,
+                        'checkout', NEW.fecha_checkout, 'total', NEW.total));
+OK, 0 fila(s) afectada(s)
+> CREATE TRIGGER trg_aud_reserva_ad AFTER DELETE ON reserva FOR EACH ROW
+    INSERT INTO auditoria_reserva (id_reserva, operacion, usuario, antes)
+    VALUES (OLD.id_reserva, 'DELETE', USER(),
+            JSON_OBJECT('estado', OLD.estado, 'checkin', OLD.fecha_checkin,
+                        'checkout', OLD.fecha_checkout, 'total', OLD.total));
+OK, 0 fila(s) afectada(s)
+> CREATE PROCEDURE sp_validar_traslape(
+    IN p_habitacion INT, IN p_reserva INT, IN p_checkin DATE, IN p_checkout DATE)
+  READS SQL DATA
+  BEGIN
+    DECLARE v_hab INT;
+    DECLARE v_cruces INT;
+    DECLARE v_msg VARCHAR(120);
+    -- Bloquea la fila de la habitación: dos sesiones no pueden validar a la vez
+    SELECT id_habitacion INTO v_hab FROM habitacion WHERE id_habitacion = p_habitacion FOR UPDATE;
+    -- Lectura con bloqueo: ve lo último confirmado, no la foto de la transacción
+    SELECT COUNT(*) INTO v_cruces
+    FROM detalle_reserva d JOIN reserva r ON r.id_reserva = d.id_reserva
+    WHERE d.id_habitacion = p_habitacion AND d.id_reserva <> p_reserva AND r.estado <> 'cancelada'
+      AND r.fecha_checkin < p_checkout AND r.fecha_checkout > p_checkin
+    LOCK IN SHARE MODE;
+    IF v_cruces > 0 THEN
+      SET v_msg = CONCAT('Traslape: la habitación ', p_habitacion, ' ya está reservada en esas fechas');
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_msg;
+    END IF;
+  END;
+OK, 0 fila(s) afectada(s)
+> CREATE TRIGGER trg_traslape_detalle_bi BEFORE INSERT ON detalle_reserva FOR EACH ROW
+  BEGIN
+    DECLARE v_ci, v_co DATE;
+    DECLARE v_estado VARCHAR(12);
+    SELECT fecha_checkin, fecha_checkout, estado INTO v_ci, v_co, v_estado
+    FROM reserva WHERE id_reserva = NEW.id_reserva;
+    IF v_estado <> 'cancelada' THEN
+      CALL sp_validar_traslape(NEW.id_habitacion, NEW.id_reserva, v_ci, v_co);
+    END IF;
+  END;
+OK, 0 fila(s) afectada(s)
+> CREATE TRIGGER trg_traslape_detalle_bu BEFORE UPDATE ON detalle_reserva FOR EACH ROW
+  BEGIN
+    DECLARE v_ci, v_co DATE;
+    DECLARE v_estado VARCHAR(12);
+    SELECT fecha_checkin, fecha_checkout, estado INTO v_ci, v_co, v_estado
+    FROM reserva WHERE id_reserva = NEW.id_reserva;
+    IF v_estado <> 'cancelada' THEN
+      CALL sp_validar_traslape(NEW.id_habitacion, NEW.id_reserva, v_ci, v_co);
+    END IF;
+  END;
+OK, 0 fila(s) afectada(s)
+> CREATE TRIGGER trg_traslape_reserva_bu BEFORE UPDATE ON reserva FOR EACH ROW
+  BEGIN
+    DECLARE v_hab INT;
+    DECLARE v_fin BOOLEAN DEFAULT FALSE;
+    DECLARE c_hab CURSOR FOR
+      SELECT id_habitacion FROM detalle_reserva WHERE id_reserva = NEW.id_reserva ORDER BY id_habitacion;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_fin = TRUE;
+    IF NEW.estado <> 'cancelada'
+       AND (NEW.fecha_checkin <> OLD.fecha_checkin OR NEW.fecha_checkout <> OLD.fecha_checkout
+            OR OLD.estado = 'cancelada') THEN
+      OPEN c_hab;
+      recorrer: LOOP
+        FETCH c_hab INTO v_hab;
+        IF v_fin THEN LEAVE recorrer; END IF;
+        CALL sp_validar_traslape(v_hab, NEW.id_reserva, NEW.fecha_checkin, NEW.fecha_checkout);
+      END LOOP;
+      CLOSE c_hab;
+    END IF;
+  END;
+OK, 0 fila(s) afectada(s)
+> CREATE TABLE medicion (
+    modo         VARCHAR(12)  NOT NULL,
+    con_trigger  BOOLEAN      NOT NULL,
+    repeticion   INT          NOT NULL COMMENT '0 = calentamiento, no se cuenta',
+    ms           DECIMAL(12,3) NOT NULL,
+    PRIMARY KEY (modo, con_trigger, repeticion)
+  );
+OK, 0 fila(s) afectada(s)
+> CREATE PROCEDURE sp_medir(IN p_modo VARCHAR(12), IN p_con BOOLEAN, IN p_rep INT)
+  MODIFIES SQL DATA
+  BEGIN
+    DECLARE t0, t1 DATETIME(6);
+    DECLARE i INT DEFAULT 1;
+    SET t0 = SYSDATE(6);           -- SYSDATE() avanza dentro del procedimiento; NOW() no
+    START TRANSACTION;
+    IF p_modo = 'masivo' THEN      -- una sola sentencia para las 10 000 filas
+      INSERT INTO reserva (id_huesped, codigo_reserva, fecha_checkin, fecha_checkout, total)
+      SELECT 1 + n % 40, CONCAT('MED-', n), '2027-04-01', '2027-04-03', 80 FROM aux_numeros;
+    ELSE                           -- 10 000 sentencias INSERT, una por reserva
+      WHILE i <= 10000 DO
+        INSERT INTO reserva (id_huesped, codigo_reserva, fecha_checkin, fecha_checkout, total)
+        VALUES (1 + i % 40, CONCAT('MED-', i), '2027-04-01', '2027-04-03', 80);
+        SET i = i + 1;
+      END WHILE;
+    END IF;
+    COMMIT;
+    SET t1 = SYSDATE(6);
+    INSERT INTO medicion VALUES (p_modo, p_con, p_rep, TIMESTAMPDIFF(MICROSECOND, t0, t1) / 1000);
+  END;
+OK, 0 fila(s) afectada(s)
+base hostales intacta: True
