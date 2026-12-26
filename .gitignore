@@ -1,0 +1,4 @@
+# El informe lleva datos personales en la portada: no se publica
+*.docx
+*.pdf
+__pycache__/
